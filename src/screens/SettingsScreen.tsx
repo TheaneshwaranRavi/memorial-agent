@@ -14,6 +14,7 @@ import {
   Image,
   Switch,
 } from 'react-native';
+import { TAB_BAR_SPACE } from '../constants/layout';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
 import * as Sharing from 'expo-sharing';
@@ -67,7 +68,7 @@ const PROVIDERS: { id: AIProvider; label: string; badge: string; color: string; 
     label: 'Claude (Anthropic)',
     badge: 'SMART',
     color: '#CC785C',
-    note: 'Most human-like AI. claude-3-5-haiku. Best for emotional Tamil conversations. Get key at console.anthropic.com',
+    note: 'Most human-like AI. Claude Sonnet 5.6. Best for emotional Tamil conversations. Also add a Groq key below for voice. Get key at console.anthropic.com',
     keyLabel: 'Anthropic API Key',
     keyPrefix: 'sk-ant-',
     url: 'https://console.anthropic.com/settings/keys',
@@ -97,7 +98,7 @@ const PROVIDERS: { id: AIProvider; label: string; badge: string; color: string; 
     label: 'OpenAI',
     badge: 'PAID',
     color: '#10A37F',
-    note: 'GPT-4o. Requires a paid API key from platform.openai.com',
+    note: 'GPT-6 Luna. Requires a paid API key from platform.openai.com',
     keyLabel: 'OpenAI API Key',
     keyPrefix: 'sk-',
     url: 'https://platform.openai.com/api-keys',
@@ -833,7 +834,7 @@ const C = {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
-  container: { padding: 20, paddingBottom: 60 },
+  container: { padding: 20, paddingBottom: TAB_BAR_SPACE + 20 },
   header: { paddingTop: 60, paddingBottom: 24, gap: 8 },
   headerTitle: { color: '#E8D5A3', fontSize: 26, fontWeight: '700' },
   headerSub: { color: C.muted, fontSize: 14, lineHeight: 20 },

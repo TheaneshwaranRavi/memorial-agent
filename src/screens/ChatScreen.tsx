@@ -14,7 +14,15 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Audio } from 'expo-av';
+import {
+  createAudioPlayer,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  RecordingPresets,
+  type AudioPlayer,
+} from 'expo-audio';
+import { TAB_BAR_SPACE } from '../constants/layout';
 import { storageService } from '../services/storage';
 import { initAI, transcribeAudio, chat, speak, speakWithClonedVoice, stopSpeaking, isInitialized, hasClonedVoice, extractMemoriesFromMessage, learnFromTranscription } from '../services/openai';
 import { ChatMessage, FatherProfile, Memory } from '../types';
@@ -28,6 +36,16 @@ const STARS = Array.from({ length: 80 }, () => ({
   r: Math.random() * 1.8 + 0.3,
   o: Math.random() * 0.6 + 0.1,
 }));
+
+const RECORDING_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  numberOfChannels: 1,
+  isMeteringEnabled: true,
+};
+
+const STT_LANGUAGES: Record<string, string> = {
+  Tamil: 'ta', Hindi: 'hi', Telugu: 'te', Malayalam: 'ml', Kannada: 'kn', English: 'en',
+};
 
 function PulseDot({ color }: { color: string }) {
   const scale = useRef(new Animated.Value(1)).current;
@@ -60,22 +78,29 @@ function PulseDot({ color }: { color: string }) {
 }
 
 export default function ChatScreen() {
-  const [messages,  setMessages]  = useState<ChatMessage[]>([]);
-  const [orbState,  setOrbState]  = useState<OrbState>('idle');
-  const [profile,   setProfile]   = useState<FatherProfile | null>(null);
-  const [memories,  setMemories]  = useState<Memory[]>([]);
+  const [messages,  setMessagesState] = useState<ChatMessage[]>([]);
+  const [orbState,  setOrbStateValue] = useState<OrbState>('idle');
+  const [profile,   setProfileState] = useState<FatherProfile | null>(null);
   const [statusText,setStatusText]= useState('Tap the soul to speak');
-  const [lastReply, setLastReply] = useState('');
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
-  const recordingRef    = useRef<Audio.Recording | null>(null);
+  const [lastReply, setLastReplyState] = useState('');
+  const recorder        = useAudioRecorder(RECORDING_OPTIONS);
+  const isRecordingRef  = useRef(false);
   const recordingStart  = useRef<number>(0);
   const vadInterval     = useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceStart    = useRef<number | null>(null);
   const hasSpeech       = useRef<boolean>(false);
-  const currentSoundRef = useRef<Audio.Sound | null>(null);
+  const playbackRef     = useRef<{ player: AudioPlayer; finish: (completed: boolean) => void } | null>(null);
   const autoListenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const orbStateRef     = useRef<OrbState>('idle');
+  // The hands-free loop outlives the render that started it, so it reads refs, not state.
   const profileRef      = useRef<FatherProfile | null>(null);
+  const messagesRef     = useRef<ChatMessage[]>([]);
+  const memoriesRef     = useRef<Memory[]>([]);
+  const lastReplyRef    = useRef('');
+  const setOrbState  = (o: OrbState) => { orbStateRef.current = o; setOrbStateValue(o); };
+  const setProfile   = (p: FatherProfile | null) => { profileRef.current = p; setProfileState(p); };
+  const setMessages  = (m: ChatMessage[]) => { messagesRef.current = m; setMessagesState(m); };
+  const setLastReply = (t: string) => { lastReplyRef.current = t; setLastReplyState(t); };
   const fadeAnim  = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(24)).current;
 
@@ -83,12 +108,12 @@ export default function ChatScreen() {
     return () => {
       stopSpeaking();
       if (autoListenTimer.current) clearTimeout(autoListenTimer.current);
-      currentSoundRef.current?.unloadAsync().catch(() => {});
+      stopVAD();
+      playbackRef.current?.finish(false);
     };
   }, []);
 
-  useEffect(() => { orbStateRef.current = orbState; }, [orbState]);
-  useEffect(() => { profileRef.current = profile; }, [profile]);
+  
 
   useFocusEffect(
     useCallback(() => { loadData(); }, [])
@@ -97,11 +122,32 @@ export default function ChatScreen() {
   const stopAllAudio = async () => {
     stopSpeaking();
     if (autoListenTimer.current) { clearTimeout(autoListenTimer.current); autoListenTimer.current = null; }
-    const snd = currentSoundRef.current;
-    if (snd) {
-      currentSoundRef.current = null;
-      try { await snd.stopAsync(); await snd.unloadAsync(); } catch {}
-    }
+    playbackRef.current?.finish(false);
+  };
+
+  // Resolves to true when playback ends, or false if it was interrupted.
+  const playFile = (uri: string) => new Promise<boolean>((resolve, reject) => {
+    const player = createAudioPlayer({ uri });
+    const cleanUp = () => {
+      if (playbackRef.current?.player !== player) return false;
+      playbackRef.current = null;
+      player.remove();
+      return true;
+    };
+    playbackRef.current = { player, finish: (completed) => { if (cleanUp()) resolve(completed); } };
+    player.addListener('playbackStatusUpdate', (s) => {
+      if (s.error) { if (cleanUp()) reject(new Error(`Could not play the voice: ${s.error}`)); }
+      else if (s.didJustFinish) playbackRef.current?.finish(true);
+    });
+    player.play();
+  });
+
+  const sayReply = async (text: string, language: string): Promise<boolean> => {
+    if (!hasClonedVoice()) return speak(text, language);
+    const audioUri = await speakWithClonedVoice(text);
+    // The user may have tapped to interrupt while the voice was being generated.
+    if (orbStateRef.current !== 'speaking') return false;
+    return playFile(audioUri);
   };
 
   const scheduleAutoListen = (delayMs = 700) => {
@@ -117,7 +163,7 @@ export default function ChatScreen() {
     const m = await storageService.getMemories();
     const h = await storageService.getChatHistory();
     setProfile(p);
-    setMemories(m);
+    memoriesRef.current = m;
     setMessages(h);
     if (p) {
       initAI(p.provider ?? 'groq', p.apiKey, p.geminiKey, p.elevenlabsKey, p.elevenlabsVoiceId, p.voiceSimilarity, p.voiceStability, p.voiceStyle, p.voiceSpeed, p.claudeKey);
@@ -160,37 +206,32 @@ export default function ChatScreen() {
       await storageService.saveChatHistory([assistantMsg]);
       animateReply(greeting);
       setOrbState('speaking');
-      if (hasClonedVoice()) {
-        const audioUri = await speakWithClonedVoice(greeting);
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
-        const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
-        currentSoundRef.current = sound;
-        await sound.playAsync();
-        await new Promise<void>((resolve) => {
-          sound.setOnPlaybackStatusUpdate((s) => {
-            if (s.isLoaded && s.didJustFinish) { sound.unloadAsync(); currentSoundRef.current = null; resolve(); }
-          });
-        });
-      } else {
-        await speak(greeting, p.language ?? 'Tamil');
-      }
+      if (!(await sayReply(greeting, p.language ?? 'Tamil'))) return;
       setOrbState('idle');
       setStatusText('');
       scheduleAutoListen(500);
-    } catch {}
+    } catch (e: any) {
+      setOrbState('idle');
+      setStatusText('Tap the soul to speak');
+      Alert.alert('Voice Error', e?.message ?? 'Could not play the greeting.');
+    }
   };
 
-  const finalizeRecording = async (rec: Audio.Recording) => {
+  const finalizeRecording = async () => {
+    if (!isRecordingRef.current) return;
+    isRecordingRef.current = false;
     stopVAD();
     setOrbState('processing');
     setStatusText('');
     try {
-      await rec.stopAndUnloadAsync();
-      const uri = rec.getURI();
-      recordingRef.current = null;
-      setRecording(null);
+      const currentProfile = profileRef.current;
+      if (!currentProfile) throw new Error('Please set up the profile first.');
+      const history = messagesRef.current;
+
+      await recorder.stop();
+      const uri = recorder.uri;
       if (!uri) throw new Error('No recording found.');
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
 
       const durationMs = Date.now() - recordingStart.current;
       if (durationMs < 1200 || !hasSpeech.current) {
@@ -199,13 +240,13 @@ export default function ChatScreen() {
         return;
       }
 
-      const rawText = await transcribeAudio(uri, 'ta', lastReply);
+      const rawText = await transcribeAudio(uri, STT_LANGUAGES[currentProfile.language] ?? 'ta', lastReplyRef.current);
       const transcription = rawText.trim();
 
       if (!transcription || transcription.length < 4 || /^[.?,!]+$/.test(transcription)) {
-        const retryMsg = profile!.language === 'Tamil'
+        const retryMsg = currentProfile.language === 'Tamil'
           ? 'samy, konjam clear-a sollu, seri-ya?'
-          : profile!.language === 'Hindi'
+          : currentProfile.language === 'Hindi'
           ? 'Beta, thoda clear bolna... suna nahi.'
           : "I didn't catch that clearly. Can you say it again?";
         animateReply(retryMsg);
@@ -220,7 +261,7 @@ export default function ChatScreen() {
         content: transcription,
         timestamp: new Date().toISOString(),
       };
-      const updatedMsgs = [...messages, userMsg];
+      const updatedMsgs = [...history, userMsg];
       setMessages(updatedMsgs);
 
       learnFromTranscription(transcription).catch(() => {});
@@ -238,11 +279,10 @@ export default function ChatScreen() {
             auto: true,
           });
         }
-        const refreshed = await storageService.getMemories();
-        setMemories(refreshed);
+        memoriesRef.current = await storageService.getMemories();
       }).catch(() => {});
 
-      const reply = await chat(transcription, messages, profile!, memories);
+      const reply = await chat(transcription, history, currentProfile, memoriesRef.current);
 
       const assistantMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
@@ -257,22 +297,7 @@ export default function ChatScreen() {
       animateReply(reply);
       setOrbState('speaking');
 
-      if (hasClonedVoice()) {
-        const audioUri = await speakWithClonedVoice(reply);
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
-        const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
-        currentSoundRef.current = sound;
-        await sound.playAsync();
-        await new Promise<void>((resolve) => {
-          sound.setOnPlaybackStatusUpdate((s) => {
-            if (s.isLoaded && s.didJustFinish) { sound.unloadAsync(); currentSoundRef.current = null; resolve(); }
-          });
-        });
-      } else {
-        await speak(reply, profile!.language ?? 'Tamil');
-      }
-
-      if (currentSoundRef.current !== null) return;
+      if (!(await sayReply(reply, currentProfile.language ?? 'Tamil'))) return;
       setOrbState('idle');
       setStatusText('');
       scheduleAutoListen(600);
@@ -287,32 +312,26 @@ export default function ChatScreen() {
   };
 
   const beginRecordingSession = async () => {
-    const { status } = await Audio.requestPermissionsAsync();
-    if (status !== 'granted') {
+    const { granted } = await requestRecordingPermissionsAsync();
+    if (!granted) {
       Alert.alert('Permission Required', 'Microphone access is needed to speak.');
       return;
     }
     await stopAllAudio();
-    await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true, shouldDuckAndroid: true });
-    const { recording: rec } = await Audio.Recording.createAsync({
-      isMeteringEnabled: true,
-      android: { extension: '.m4a', outputFormat: Audio.AndroidOutputFormat.MPEG_4, audioEncoder: Audio.AndroidAudioEncoder.AAC, sampleRate: 44100, numberOfChannels: 1, bitRate: 192000 },
-      ios: { extension: '.m4a', outputFormat: Audio.IOSOutputFormat.MPEG4AAC, audioQuality: Audio.IOSAudioQuality.MAX, sampleRate: 44100, numberOfChannels: 1, bitRate: 192000, linearPCMBitDepth: 16, linearPCMIsBigEndian: false, linearPCMIsFloat: false },
-      web: { mimeType: 'audio/webm', bitsPerSecond: 128000 },
-    });
-    recordingRef.current = rec;
+    await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, interruptionMode: 'duckOthers' });
+    await recorder.prepareToRecordAsync();
+    recorder.record();
+    isRecordingRef.current = true;
     recordingStart.current = Date.now();
     hasSpeech.current = false;
     silenceStart.current = null;
-    setRecording(rec);
     setOrbState('recording');
     setStatusText('');
 
     vadInterval.current = setInterval(async () => {
-      const currentRec = recordingRef.current;
-      if (!currentRec) return;
+      if (!isRecordingRef.current) return;
       try {
-        const st = await currentRec.getStatusAsync();
+        const st = recorder.getStatus();
         if (!st.isRecording) return;
         const db = st.metering ?? -160;
         const elapsed = Date.now() - recordingStart.current;
@@ -323,12 +342,12 @@ export default function ChatScreen() {
         } else if (hasSpeech.current) {
           if (!silenceStart.current) silenceStart.current = Date.now();
           else if (Date.now() - silenceStart.current > SILENCE_HOLD_MS) {
-            await finalizeRecording(currentRec);
+            await finalizeRecording();
             return;
           }
         }
         if (elapsed > MAX_RECORD_MS) {
-          await finalizeRecording(currentRec);
+          await finalizeRecording();
         }
       } catch { stopVAD(); }
     }, 120);
@@ -345,8 +364,7 @@ export default function ChatScreen() {
 
   const startRecording = async () => {
     if (orbState === 'recording') {
-      const rec = recordingRef.current;
-      if (rec) await finalizeRecording(rec);
+      await finalizeRecording();
       return;
     }
     if (orbState === 'speaking') {
@@ -607,7 +625,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     alignItems: 'center',
-    paddingBottom: Platform.OS === 'ios' ? 28 : 20,
+    paddingBottom: TAB_BAR_SPACE,
     paddingTop: 4,
   },
   footerText: {

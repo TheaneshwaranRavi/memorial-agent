@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Colors } from '../constants/colors';
+import { TAB_BAR_SPACE } from '../constants/layout';
 import { storageService } from '../services/storage';
 import { transcribeRecording } from '../services/openai';
 import { Memory } from '../types';
@@ -85,8 +86,7 @@ export default function MemoriesScreen() {
       setUploadTitle(asset.name.replace(/\.[^.]+$/, ''));
       setUploadStatus('transcribing');
 
-      const mimeType = asset.mimeType ?? 'audio/mp4';
-      const text = await transcribeRecording(asset.uri, mimeType);
+      const text = await transcribeRecording(asset.uri);
       setTranscription(text);
       setUploadStatus('done');
     } catch (e: any) {
@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
   list: {
     padding: 16,
     gap: 12,
-    paddingBottom: 100,
+    paddingBottom: TAB_BAR_SPACE + 80,
   },
   emptyState: {
     flex: 1,
@@ -449,7 +449,7 @@ const styles = StyleSheet.create({
   },
   fabRow: {
     position: 'absolute',
-    bottom: 32,
+    bottom: TAB_BAR_SPACE,
     right: 20,
     left: 20,
     flexDirection: 'row',

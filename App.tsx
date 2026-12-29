@@ -1,11 +1,12 @@
 import React from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { Text, View, Platform } from 'react-native';
+import { Text, View } from 'react-native';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import ChatScreen from './src/screens/ChatScreen';
 import MemoriesScreen from './src/screens/MemoriesScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
+import { TAB_BAR_BOTTOM, TAB_BAR_HEIGHT } from './src/constants/layout';
 
 const Tab = createBottomTabNavigator();
 
@@ -39,10 +40,10 @@ export default function App() {
           tabBarInactiveTintColor: 'rgba(80,110,160,0.60)',
           tabBarStyle: {
             position: 'absolute',
-            bottom: Platform.OS === 'ios' ? 24 : 14,
+            bottom: TAB_BAR_BOTTOM,
             left: 28,
             right: 28,
-            height: 64,
+            height: TAB_BAR_HEIGHT,
             borderRadius: 32,
             backgroundColor: 'rgba(6, 12, 28, 0.92)',
             borderWidth: 1,

@@ -15,9 +15,11 @@ You add their stories, sayings and habits. The app uses them to shape an AI's re
 
 ## Built with
 
-React Native (Expo SDK 54), TypeScript and AsyncStorage.
+React Native (Expo SDK 58), TypeScript and AsyncStorage.
 
 ## Run it
+
+You need Node.js 22 or 24 and the current Expo Go app on your phone.
 
 ```bash
 npm install
@@ -25,6 +27,10 @@ npx expo start
 ```
 
 Scan the QR code with Expo Go, then add your API key and your loved one's details in the Profile tab. Claude and Gemini also need a Groq key for speech recognition.
+
+For a cloned voice, create the voice in ElevenLabs, then add your ElevenLabs key and voice ID in the Profile tab. The voice model used here covers Tamil, Hindi and English, but not Telugu, Malayalam or Kannada.
+
+The model for each provider is set at the top of `src/services/openai.ts`. Providers retire models regularly, so check there first if chat stops working.
 
 ## Privacy
 
@@ -37,4 +43,4 @@ No recordings or personal memories are included in this repository.
 
 ## Status
 
-A personal project from April 2026. The source was restored from development logs in December 2026 and has not been retested since. App icons are not included.
+A personal project from April 2026. The source was restored from development logs in December 2026 and updated to Expo SDK 58 and current AI models. The screens and the conversation loop have been tested in a browser with simulated AI services, but not yet on a phone or with live API keys. App icons are not included.

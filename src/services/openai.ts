@@ -1,4 +1,5 @@
 import * as Speech from 'expo-speech';
+import { File } from 'expo-file-system';
 import { writeAsStringAsync, cacheDirectory } from 'expo-file-system/legacy';
 import { Memory, FatherProfile, ChatMessage, AIProvider } from '../types';
 import { storageService } from './storage';
@@ -6,22 +7,22 @@ import { storageService } from './storage';
 const PROVIDERS = {
   groq: {
     baseUrl: 'https://api.groq.com/openai/v1',
-    chatModel: 'llama-3.3-70b-versatile',
+    chatModel: 'openai/gpt-oss-120b',
     sttModel: 'whisper-large-v3',
   },
   openai: {
     baseUrl: 'https://api.openai.com/v1',
-    chatModel: 'gpt-4o',
-    sttModel: 'whisper-1',
+    chatModel: 'gpt-6-luna',
+    sttModel: 'gpt-transcribe',
   },
   gemini: {
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    chatModel: 'gemini-2.0-flash',
+    chatModel: 'gemini-3.6-flash',
     sttModel: null,
   },
   claude: {
     baseUrl: 'https://api.anthropic.com/v1',
-    chatModel: 'claude-3-5-sonnet-20241022',
+    chatModel: 'claude-sonnet-5-6',
     sttModel: null,
   },
 };
@@ -340,6 +341,17 @@ function isGoodTranscription(data: any): boolean {
   return avgNoSpeech < 0.55 && avgAvgLogprob > -1.0;
 }
 
+// Expo's fetch rejects React Native's { uri } form parts, so attach a real File.
+function appendAudio(formData: FormData, uri: string) {
+  formData.append('file', new File(uri) as unknown as Blob);
+}
+
+function getSttConfig(): { base: string; model: string; key: string } {
+  // Claude and Gemini have no speech-to-text here, so they use Groq.
+  const p = _config.provider === 'openai' ? PROVIDERS.openai : PROVIDERS.groq;
+  return { base: p.baseUrl, model: p.sttModel, key: _config.apiKey };
+}
+
 async function whisperRequest(
   audioUri: string,
   sttBase: string,
@@ -349,10 +361,16 @@ async function whisperRequest(
   prompt?: string
 ): Promise<any> {
   const formData = new FormData();
-  formData.append('file', { uri: audioUri, type: 'audio/m4a', name: 'audio.m4a' } as any);
+  appendAudio(formData, audioUri);
   formData.append('model', sttModel);
-  formData.append('response_format', 'verbose_json');
-  if (lang) formData.append('language', lang);
+  if (sttModel === PROVIDERS.openai.sttModel) {
+    // gpt-transcribe has no verbose_json, and takes a list of languages.
+    formData.append('response_format', 'json');
+    if (lang) formData.append('languages[]', lang);
+  } else {
+    formData.append('response_format', 'verbose_json');
+    if (lang) formData.append('language', lang);
+  }
   if (prompt) formData.append('prompt', prompt);
 
   const res = await fetch(`${sttBase}/audio/transcriptions`, {
@@ -379,12 +397,7 @@ export async function transcribeAudio(audioUri: string, language = 'ta', context
   await checkInit();
   checkSttKey();
 
-  const noStt = _config.provider === 'gemini' || _config.provider === 'claude';
-  const sttKey   = _config.apiKey;
-  const sttBase  = noStt ? PROVIDERS.groq.baseUrl : PROVIDERS[_config.provider as 'groq' | 'openai'].baseUrl;
-  const sttModel = noStt
-    ? PROVIDERS.groq.sttModel ?? 'whisper-large-v3'
-    : (PROVIDERS[_config.provider as 'groq' | 'openai'].sttModel ?? 'whisper-large-v3');
+  const { base: sttBase, model: sttModel, key: sttKey } = getSttConfig();
 
   const isTamil = language === 'ta';
   const fullPrompt = isTamil ? await buildSTTPrompt(context) : '';
@@ -415,19 +428,14 @@ export async function transcribeAudio(audioUri: string, language = 'ta', context
   return isTamil ? applyTamilCorrections(best) : best;
 }
 
-export async function transcribeRecording(uri: string, mimeType: string): Promise<string> {
+export async function transcribeRecording(uri: string): Promise<string> {
   await checkInit();
+  checkSttKey();
 
-  const sttKey = _config.apiKey;
-  const sttBase =
-    _config.provider === 'gemini' ? PROVIDERS.groq.baseUrl : PROVIDERS[_config.provider].baseUrl;
-  const sttModel =
-    _config.provider === 'gemini' ? PROVIDERS.groq.sttModel : PROVIDERS[_config.provider].sttModel;
-
-  const ext = mimeType.split('/')[1]?.split(';')[0] ?? 'mp4';
+  const { base: sttBase, model: sttModel, key: sttKey } = getSttConfig();
   const formData = new FormData();
-  formData.append('file', { uri, type: mimeType, name: `recording.${ext}` } as any);
-  formData.append('model', sttModel ?? 'whisper-large-v3');
+  appendAudio(formData, uri);
+  formData.append('model', sttModel);
 
   const res = await fetch(`${sttBase}/audio/transcriptions`, {
     method: 'POST',
@@ -442,6 +450,10 @@ export async function transcribeRecording(uri: string, mimeType: string): Promis
   const data = await res.json();
   return data.text ?? '';
 }
+
+// Current models think before replying, and that counts towards the token limit.
+// Without this headroom a short limit can return an empty reply.
+const REASONING_TOKENS = 2000;
 
 function dynamicMaxTokens(userMessage: string): number {
   const len = userMessage.trim().length;
@@ -461,14 +473,13 @@ async function chatGroqOrOpenAI(
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-        model,
-        messages,
-        temperature: 0.92,
-        max_tokens: maxTokens,
-        top_p: 0.95,
-        frequency_penalty: 0.4,
-        presence_penalty: 0.3,
-      }),
+      model,
+      messages,
+      max_completion_tokens: maxTokens + REASONING_TOKENS,
+      ...(baseUrl === PROVIDERS.groq.baseUrl
+        ? { reasoning_effort: 'low', include_reasoning: false }
+        : { reasoning_effort: 'none' }),
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -495,9 +506,8 @@ async function chatGemini(
   const body: any = {
     contents,
     generationConfig: {
-      temperature: 0.92,
-      maxOutputTokens: maxTokens,
-      topP: 0.95,
+      maxOutputTokens: maxTokens + REASONING_TOKENS,
+      thinkingConfig: { thinkingLevel: 'low' },
     },
   };
   if (systemMsg) {
@@ -505,10 +515,10 @@ async function chatGemini(
   }
 
   const res = await fetch(
-    `${PROVIDERS.gemini.baseUrl}/models/${model}:generateContent?key=${key}`,
+    `${PROVIDERS.gemini.baseUrl}/models/${model}:generateContent`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }
   );
@@ -518,7 +528,10 @@ async function chatGemini(
     throw new Error(err?.error?.message ?? `Gemini error ${res.status}`);
   }
   const data = await res.json();
-  return data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  return (data.candidates?.[0]?.content?.parts ?? [])
+    .filter((part: any) => part.text && !part.thought)
+    .map((part: any) => part.text)
+    .join('');
 }
 
 function normalizeMessagesForClaude(
@@ -553,8 +566,11 @@ async function chatClaude(
   const normalizedConvo = normalizeMessagesForClaude(convo);
 
   const body: Record<string, any> = {
-    model: 'claude-3-5-sonnet-20241022',
-    max_tokens: maxTokens,
+    model: PROVIDERS.claude.chatModel,
+    max_tokens: maxTokens + REASONING_TOKENS,
+    output_config: { effort: 'low' },
+    // If a safety check declines a message, let the API retry on its recommended model.
+    fallbacks: 'default',
     messages: normalizedConvo,
   };
   if (systemMsg?.content) body.system = systemMsg.content;
@@ -564,6 +580,7 @@ async function chatClaude(
     headers: {
       'x-api-key': key.trim(),
       'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'server-side-fallback-2026-07-01',
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     },
@@ -580,7 +597,14 @@ async function chatClaude(
     throw new Error(errMsg);
   }
   const data = await res.json();
-  return data.content?.[0]?.text ?? '';
+  if (data.stop_reason === 'refusal') {
+    throw new Error('Claude declined to answer that message. Please try saying it another way.');
+  }
+  // Replies can start with thinking or fallback blocks, so collect only the text.
+  return (data.content ?? [])
+    .filter((b: any) => b.type === 'text')
+    .map((b: any) => b.text)
+    .join('');
 }
 
 const TAMIL_REPLACEMENTS: [RegExp, string][] = [
@@ -652,6 +676,8 @@ function detectEmotion(text: string): { label: string; intensity: 'deep' | 'mild
   return null;
 }
 
+const EMPTY_REPLY = 'The AI returned an empty reply. Please try again.';
+
 export async function chat(
   userMessage: string,
   history: ChatMessage[],
@@ -697,6 +723,7 @@ export async function chat(
     reply = await chatGroqOrOpenAI(messages, p.baseUrl, p.chatModel, _config.apiKey, maxTokens);
   }
 
+  if (!reply.trim()) throw new Error(EMPTY_REPLY);
   return isTamil ? fixTamilText(reply) : reply;
 }
 
@@ -720,7 +747,7 @@ ONLY output raw JSON, no extra text.`;
     if (_config.provider === 'claude' && _config.claudeKey) {
       raw = await chatClaude(msgs, _config.claudeKey, 300);
     } else if (_config.provider === 'gemini' && _config.geminiKey) {
-      raw = await chatGemini(msgs, 'gemini-2.0-flash', _config.geminiKey, 300);
+      raw = await chatGemini(msgs, PROVIDERS.gemini.chatModel, _config.geminiKey, 300);
     } else if (_config.apiKey) {
       const p = _config.provider === 'openai' ? PROVIDERS.openai : PROVIDERS.groq;
       raw = await chatGroqOrOpenAI(msgs, p.baseUrl, p.chatModel, _config.apiKey, 300);
@@ -756,12 +783,12 @@ export async function speakWithClonedVoice(text: string): Promise<string> {
       body: JSON.stringify({
         text,
         model_id: 'eleven_multilingual_v2',
-        speed: _config.voiceSpeed,
         voice_settings: {
           stability: _config.voiceStability,
           similarity_boost: _config.voiceSimilarity,
           style: _config.voiceStyle,
           use_speaker_boost: true,
+          speed: _config.voiceSpeed,
         },
       }),
     }
@@ -784,7 +811,8 @@ export async function speakWithClonedVoice(text: string): Promise<string> {
   return fileUri;
 }
 
-export async function speak(text: string, language: string): Promise<void> {
+// Resolves to false if the speech was interrupted.
+export async function speak(text: string, language: string): Promise<boolean> {
   const langMap: Record<string, string> = {
     Tamil: 'ta-IN',
     Hindi: 'hi-IN',
@@ -800,8 +828,9 @@ export async function speak(text: string, language: string): Promise<void> {
       language: langCode,
       pitch: 0.78,
       rate: 0.82,
-      onDone: resolve,
-      onError: () => resolve(),
+      onDone: () => resolve(true),
+      onStopped: () => resolve(false),
+      onError: () => resolve(true),
     });
   });
 }

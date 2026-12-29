@@ -1,20 +1,27 @@
 {
   "expo": {
-    "name": "memorial-agent",
+    "name": "Memorial Agent",
     "slug": "memorial-agent",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "backgroundColor": "#ffffff"
-    },
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true
     },
     "android": {
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false
-    }
+    },
+    "plugins": [
+      "expo-sharing",
+      "expo-status-bar",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Memorial Agent uses the microphone so you can talk."
+        }
+      ],
+      "expo-asset"
+    ],
+    "backgroundColor": "#05070D"
   }
 }
